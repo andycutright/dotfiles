@@ -111,6 +111,8 @@ jira search 'JQL'  [--max N]         arbitrary JQL
 jira issue KEY                       one issue: fields + description + last comments
 jira comments KEY                    comments only
 jira comment KEY "text"              add a comment
+jira edit KEY [--description "..."] [--summary "..."] [--parent KEY] [--priority High]
+                                      edit an existing issue's fields
 jira transition KEY "In Progress"    move status (matched by transition or target name)
 jira assign KEY [me|ACCOUNT_ID]      (re)assign; default me
 jira worklog KEY --dur MIN [--comment "..."]
