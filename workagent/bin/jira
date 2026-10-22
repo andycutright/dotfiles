@@ -23,6 +23,7 @@ Commands:
   jira assign KEY [me|ACCOUNT_ID]      # (re)assign; default me
   jira worklog KEY --dur MIN [--comment "..."]
   jira sprint-add KEY                  # add issue to the board's active sprint
+  jira link KEY1 KEY2 [--type Relates] [--comment "..."]   # link issues (jira link-types lists types)
   jira create "summary" [--project KEY] [--type Task] [--parent KEY] [--description "..."]
 
 Add --json to any command for the raw API object.
@@ -464,6 +465,29 @@ def cmd_sprint_add(args):
          {"key": args.key, "sprint": sid})
 
 
+def cmd_link(args):
+    cfg = load_config()
+    for k in (args.key1, args.key2):
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]+-\d+", k):
+            die(f"invalid issue key: {k!r}")
+    body = {
+        "type": {"name": args.type},
+        "inwardIssue": {"key": args.key1.upper()},
+        "outwardIssue": {"key": args.key2.upper()},
+    }
+    if args.comment:
+        body["comment"] = {"body": args.comment}
+    request(cfg, "POST", "/issueLink", body=body)
+    emit(args, f"linked {args.key1.upper()} --{args.type}--> {args.key2.upper()}", body)
+
+
+def cmd_link_types(args):
+    cfg = load_config()
+    res = request(cfg, "GET", "/issueLinkType") or {}
+    types = res.get("issueLinkTypes", [])
+    emit(args, "\n".join(f"{t['name']}\t{t['inward']}\t{t['outward']}" for t in types), types)
+
+
 def cmd_sprints(args):
     cfg = load_config()
     board = args.board or cfg.get("board_id")
@@ -565,6 +589,16 @@ def main():
     sp = sub.add_parser("sprint-add", parents=[common])
     sp.add_argument("key")
     sp.set_defaults(func=cmd_sprint_add)
+
+    sp = sub.add_parser("link", parents=[common], help="link two issues")
+    sp.add_argument("key1", help="inward issue")
+    sp.add_argument("key2", help="outward issue")
+    sp.add_argument("--type", default="Relates", help="link type name (see link-types; default: Relates)")
+    sp.add_argument("--comment")
+    sp.set_defaults(func=cmd_link)
+
+    sp = sub.add_parser("link-types", parents=[common], help="list issue link types")
+    sp.set_defaults(func=cmd_link_types)
 
     sp = sub.add_parser("create", parents=[common])
     sp.add_argument("summary")
