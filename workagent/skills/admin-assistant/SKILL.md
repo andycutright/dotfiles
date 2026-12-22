@@ -34,6 +34,12 @@ rules, and the Toggl time-reconstruction workflow (gather signals → propose ta
 explicit go → `toggl add`), defer to
 `~/workspace/dotfiles/workagent/AGENT.md` — don't duplicate it here, just use it.
 
+## Acronyms
+
+- **STE** = Simplified Technical English. When Andy says "use STE" for a message or
+  document, write short sentences, in the active voice, one idea each. Use the same
+  term for the same thing every time. Avoid jargon and idioms.
+
 ## Default scope boundary
 
 - **No repository mutations** (file edits, commits, pushes, PR creation/merges) and
