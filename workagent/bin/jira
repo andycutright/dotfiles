@@ -26,6 +26,7 @@ Commands:
   jira sprint-add KEY                  # add issue to the board's active sprint
   jira link KEY1 KEY2 [--type Relates] [--comment "..."]   # link issues (jira link-types lists types)
   jira create "summary" [--project KEY] [--type Task] [--parent KEY] [--description "..."]
+  jira attach KEY FILE [FILE ...] [--name NAME]   # upload file(s) to an issue (--name: one file only)
 
 Add --json to any command for the raw API object.
 
@@ -35,6 +36,7 @@ strings, not the v3 ADF JSON tree.
 import argparse
 import base64
 import json
+import mimetypes
 import os
 import re
 import subprocess
@@ -44,9 +46,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 CONFIG_FILE = os.path.expanduser(os.environ.get("JIRA_CONFIG", "~/.config/jira/config.json"))
 REQUEST_TIMEOUT = 15  # seconds, for HTTP calls
+UPLOAD_TIMEOUT = 120  # seconds, for attachment uploads
+MAX_ATTACH_BYTES = 10 * 1024 * 1024  # whole file is read into memory; Jira's default cap is 10 MB too
 OP_READ_TIMEOUT = 90  # seconds, for `op read`; covers an interactive 1Password unlock
 _token_cache = None  # resolved once per process; every request()/agile_request() call reuses it
 
@@ -198,6 +203,38 @@ def agile_request(cfg, method, path, body=None, params=None):
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")
         die(f"HTTP {e.code} on {method} {url}: {detail}")
+    except urllib.error.URLError as e:
+        die(f"connection failed: {e.reason}")
+
+
+def upload_attachment(cfg, key, filename, content):
+    """POST one file to /issue/KEY/attachments as multipart/form-data.
+
+    Jira requires X-Atlassian-Token: no-check on this endpoint (XSRF guard).
+    """
+    tok = get_token(cfg)
+    auth = base64.b64encode(f"{cfg['email']}:{tok}".encode()).decode()
+    url = f"https://{cfg['site']}/rest/api/2/issue/{urllib.parse.quote(str(key), safe='')}/attachments"
+    boundary = "----jira" + uuid.uuid4().hex
+    ctype = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    head = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+        f"Content-Type: {ctype}\r\n\r\n"
+    ).encode()
+    body = head + content + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(url, data=body, method="POST")
+    req.add_header("Authorization", f"Basic {auth}")
+    req.add_header("Content-Type", f"multipart/form-data; boundary={boundary}")
+    req.add_header("X-Atlassian-Token", "no-check")
+    req.add_header("Accept", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=UPLOAD_TIMEOUT) as resp:
+            raw = resp.read().decode()
+            return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")
+        die(f"HTTP {e.code} on POST {url}: {detail}")
     except urllib.error.URLError as e:
         die(f"connection failed: {e.reason}")
 
@@ -455,6 +492,36 @@ def cmd_create(args):
     emit(args, f"created {it.get('key')}", it)
 
 
+def cmd_attach(args):
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]+-\d+", args.key):
+        die(f"invalid issue key: {args.key!r}")
+    if args.name and len(args.files) != 1:
+        die("--name can only be used with a single file")
+    # Validate every file before uploading any, so a typo doesn't leave a partial attach.
+    staged = []
+    for path in args.files:
+        path = os.path.expanduser(path)
+        if not os.path.isfile(path):
+            die(f"not a file: {path}")
+        size = os.path.getsize(path)
+        if size > MAX_ATTACH_BYTES:
+            die(f"{path} is {size} bytes; limit is {MAX_ATTACH_BYTES}")
+        name = args.name or os.path.basename(path)
+        if any(c in name for c in '"\r\n\\'):
+            die(f"unsupported character in filename {name!r}; use --name")
+        staged.append((path, name))
+    cfg = load_config()
+    results, lines = [], []
+    for path, name in staged:
+        with open(path, "rb") as f:
+            content = f.read()
+        res = upload_attachment(cfg, args.key.upper(), name, content) or []
+        results.extend(res)
+        for a in res:
+            lines.append(f"attached {a.get('filename')} ({a.get('size')} bytes) to {args.key.upper()}")
+    emit(args, "\n".join(lines) or f"nothing attached to {args.key.upper()}", results)
+
+
 def cmd_sprint_add(args):
     cfg = load_config()
     board = cfg.get("board_id")
@@ -614,6 +681,12 @@ def main():
     sp.add_argument("--description")
     sp.add_argument("--parent", help="parent issue key (e.g. an Epic)")
     sp.set_defaults(func=cmd_create)
+
+    sp = sub.add_parser("attach", parents=[common], help="upload file(s) to an issue")
+    sp.add_argument("key")
+    sp.add_argument("files", nargs="+", metavar="FILE")
+    sp.add_argument("--name", help="filename to store (single file only)")
+    sp.set_defaults(func=cmd_attach)
 
     args = p.parse_args()
     args.func(args)
